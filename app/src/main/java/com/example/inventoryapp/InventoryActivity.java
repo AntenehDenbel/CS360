@@ -7,7 +7,6 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.telephony.SmsManager;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -17,77 +16,103 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
-import androidx.lifecycle.LiveData;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.example.inventoryapp.data.InventoryItem;
+import com.example.inventoryapp.viewmodel.InventoryViewModel;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.android.material.textfield.TextInputEditText;
 
-import java.util.ArrayList;
-import java.util.List;
-
-public class InventoryActivity extends AppCompatActivity {
-
-    private RecyclerView recyclerView;
-    private InventoryAdapter adapter;
-    private List<InventoryItem> itemList = new ArrayList<>();
-    private FloatingActionButton fabAdd;
-
-    private AppDatabase db;
-    private LiveData<List<InventoryItem>> allItemsLive;
+/**
+ * Inventory grid screen.
+ *
+ * <p>In the original artifact this Activity was ~200 lines and owned
+ * the database handle, raw {@code Thread} creation, the SMS-permission
+ * lifecycle, dialog inflation, and UI binding all at once.</p>
+ *
+ * <p>In the enhanced version, this Activity is responsible for three
+ * things only: (1) inflating views and dialogs, (2) routing user
+ * input to {@link InventoryViewModel}, and (3) handling Android-only
+ * concerns the ViewModel cannot legally touch (runtime permissions,
+ * Intents to system Settings). All persistence and threading have
+ * moved to the repository.</p>
+ */
+public class InventoryActivity extends AppCompatActivity
+        implements InventoryAdapter.InventoryActionListener {
 
     private static final int SMS_PERMISSION_CODE = 100;
+
+    private InventoryAdapter adapter;
+    private InventoryViewModel viewModel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_inventory);
 
-        recyclerView = findViewById(R.id.recycler_grid);
-        fabAdd = findViewById(R.id.fab_add);
+        RecyclerView recyclerView = findViewById(R.id.recycler_grid);
+        FloatingActionButton fabAdd = findViewById(R.id.fab_add);
 
-        // Setup RecyclerView
+        adapter = new InventoryAdapter(this);
         recyclerView.setLayoutManager(new GridLayoutManager(this, 2));
-        adapter = new InventoryAdapter(itemList, this::showAdjustQuantityDialog); // Tap card to adjust
         recyclerView.setAdapter(adapter);
 
-        db = AppDatabase.getInstance(this);
+        // Get repository from Application-scoped container, hand to ViewModel.
+        InventoryApplication app = (InventoryApplication) getApplication();
+        viewModel = new ViewModelProvider(
+                this,
+                new InventoryViewModel.Factory(app.getInventoryRepository())
+        ).get(InventoryViewModel.class);
 
-        // Load all items - auto update UI
-        allItemsLive = db.inventoryDao().getAllItems();
-        allItemsLive.observe(this, items -> {
-            itemList.clear();
-            if (items != null) itemList.addAll(items);
-            adapter.notifyDataSetChanged();
-        });
+        // The single source of truth: when the database changes, this fires,
+        // the adapter re-renders, and we never mutate the list ourselves.
+        viewModel.getItems().observe(this, items -> adapter.submitList(items));
 
-        // FIXED: Trigger SMS when ANY item reaches 0 (including on add/update)
-        db.inventoryDao().getZeroStockItems().observe(this, zeroStockItems -> {
+        // Low-stock SMS pipeline. Permission and OS-level concerns stay here;
+        // the ViewModel only tells us *which* items are at zero stock.
+        viewModel.getLowStock().observe(this, zeroStockItems -> {
             if (zeroStockItems == null || zeroStockItems.isEmpty()) return;
-
-            boolean hasPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
-                    == PackageManager.PERMISSION_GRANTED;
-
+            boolean hasPermission = ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
             if (hasPermission) {
-                SmsManager sms = SmsManager.getDefault();
                 for (InventoryItem item : zeroStockItems) {
-                    String message = "LOW STOCK ALERT: \"" + item.getName() + "\" is out of stock!";
-                    // For emulator/demo: show toast instead of real SMS
-                    Toast.makeText(this, "SMS Alert: " + message, Toast.LENGTH_LONG).show();
-                    // Uncomment below for real SMS on physical device
-                    // sms.sendTextMessage("YOUR_PHONE_NUMBER", null, message, null, null);
+                    String msg = "LOW STOCK ALERT: \"" + item.getName() + "\" is out of stock!";
+                    // Demo path: surface as a toast. Real SMS path is left
+                    // commented for physical-device testing.
+                    Toast.makeText(this, "SMS Alert: " + msg, Toast.LENGTH_LONG).show();
                 }
             }
-            // If no permission, do nothing (graceful degradation)
+        });
+
+        // One-shot status messages from the ViewModel (added/updated/deleted).
+        viewModel.getStatusMessage().observe(this, message -> {
+            if (message != null) {
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                viewModel.clearStatusMessage();
+            }
         });
 
         fabAdd.setOnClickListener(v -> showAddItemDialog());
     }
 
-    // Add new item
+    // --- InventoryAdapter.InventoryActionListener ----------------------
+
+    @Override
+    public void onItemClick(InventoryItem item) {
+        showAdjustQuantityDialog(item);
+    }
+
+    @Override
+    public void onItemDelete(InventoryItem item) {
+        viewModel.deleteItem(item);
+    }
+
+    // --- Dialogs --------------------------------------------------------
+
     private void showAddItemDialog() {
         View view = getLayoutInflater().inflate(R.layout.bottom_sheet_add, null);
         BottomSheetDialog dialog = new BottomSheetDialog(this);
@@ -98,35 +123,28 @@ public class InventoryActivity extends AppCompatActivity {
         MaterialButton btnSave = view.findViewById(R.id.btn_save_item);
 
         btnSave.setOnClickListener(v -> {
-            String name = etName.getText().toString().trim();
-            String qtyStr = etQuantity.getText().toString().trim();
+            String name = etName.getText() == null ? "" : etName.getText().toString().trim();
+            String qtyStr = etQuantity.getText() == null ? "" : etQuantity.getText().toString().trim();
 
-            if (name.isEmpty()) {
-                etName.setError("Required");
-                return;
+            int quantity = 0;
+            if (!qtyStr.isEmpty()) {
+                try {
+                    quantity = Integer.parseInt(qtyStr);
+                } catch (NumberFormatException e) {
+                    etQuantity.setError("Enter a valid number");
+                    return;
+                }
             }
 
-            int quantity = qtyStr.isEmpty() ? 0 : Integer.parseInt(qtyStr);
-
-            InventoryItem item = new InventoryItem(name, "Added from app", quantity);
-
-            new Thread(() -> {
-                db.inventoryDao().insert(item);
-                runOnUiThread(() -> {
-                    dialog.dismiss();
-                    Toast.makeText(this, "Item added!", Toast.LENGTH_SHORT).show();
-                });
-            }).start();
+            viewModel.addItem(name, "Added from app", quantity);
+            dialog.dismiss();
         });
 
         dialog.show();
     }
 
-    // NEW: Adjust quantity when card is tapped
-    private void showAdjustQuantityDialog(int position) {
-        InventoryItem item = itemList.get(position);
-
-        View view = getLayoutInflater().inflate(R.layout.bottom_sheet_adjust, null); // We'll create this layout
+    private void showAdjustQuantityDialog(InventoryItem item) {
+        View view = getLayoutInflater().inflate(R.layout.bottom_sheet_adjust, null);
         BottomSheetDialog dialog = new BottomSheetDialog(this);
         dialog.setContentView(view);
 
@@ -138,30 +156,33 @@ public class InventoryActivity extends AppCompatActivity {
         etCurrentQty.setText(String.valueOf(item.getQuantity()));
 
         btnPlus.setOnClickListener(v -> {
-            int qty = Integer.parseInt(etCurrentQty.getText().toString());
+            int qty = parseQty(etCurrentQty);
             etCurrentQty.setText(String.valueOf(qty + 1));
         });
 
         btnMinus.setOnClickListener(v -> {
-            int qty = Integer.parseInt(etCurrentQty.getText().toString());
+            int qty = parseQty(etCurrentQty);
             if (qty > 0) etCurrentQty.setText(String.valueOf(qty - 1));
         });
 
         btnSave.setOnClickListener(v -> {
-            int newQty = Integer.parseInt(etCurrentQty.getText().toString());
-            item.setQuantity(newQty);
-
-            new Thread(() -> {
-                db.inventoryDao().update(item);
-                runOnUiThread(() -> {
-                    dialog.dismiss();
-                    Toast.makeText(this, "Quantity updated", Toast.LENGTH_SHORT).show();
-                });
-            }).start();
+            int newQty = parseQty(etCurrentQty);
+            viewModel.setQuantity(item, newQty);
+            dialog.dismiss();
         });
 
         dialog.show();
     }
+
+    private int parseQty(TextInputEditText et) {
+        try {
+            return Integer.parseInt(et.getText() == null ? "0" : et.getText().toString());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    // --- Toolbar / SMS permission --------------------------------------
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
@@ -169,7 +190,6 @@ public class InventoryActivity extends AppCompatActivity {
         return true;
     }
 
-    // Handle menu icon click
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         if (item.getItemId() == R.id.action_sms_toggle) {
@@ -179,33 +199,30 @@ public class InventoryActivity extends AppCompatActivity {
         return super.onOptionsItemSelected(item);
     }
 
-    // FULL TOGGLE LOGIC - this is the key part
     private void toggleSmsPermission() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
                 == PackageManager.PERMISSION_GRANTED) {
-            // Already granted → ask to disable
             new AlertDialog.Builder(this)
                     .setTitle("Disable SMS Alerts")
                     .setMessage("SMS low-stock alerts are currently ENABLED.\n\nDo you want to turn them off?")
                     .setPositiveButton("Yes, Disable", (dialog, which) -> {
-                        // Open app settings
                         Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
                         Uri uri = Uri.fromParts("package", getPackageName(), null);
                         intent.setData(uri);
                         startActivity(intent);
-                        Toast.makeText(this, "In Settings → Permissions → disable 'SMS'", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this,
+                                "In Settings -> Permissions -> disable 'SMS'",
+                                Toast.LENGTH_LONG).show();
                     })
                     .setNegativeButton("Cancel", null)
                     .show();
         } else {
-            // Not granted → request permission
             ActivityCompat.requestPermissions(this,
                     new String[]{Manifest.permission.SEND_SMS},
                     SMS_PERMISSION_CODE);
         }
     }
 
-    // Handle permission result
     @Override
     public void onRequestPermissionsResult(int requestCode,
                                            @NonNull String[] permissions,

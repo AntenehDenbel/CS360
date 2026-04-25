@@ -3,28 +3,58 @@ package com.example.inventoryapp;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.example.inventoryapp.data.InventoryItem;
+import com.google.android.material.button.MaterialButton;
+
+import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * RecyclerView adapter for the inventory grid.
+ *
+ * <p><b>Bug fix from the original artifact:</b> the original adapter's
+ * delete handler mutated its in-memory list and called
+ * {@code notifyItemRemoved} but never invoked the DAO. Deleted items
+ * silently reappeared on the next LiveData refresh because they were
+ * never actually removed from the database.</p>
+ *
+ * <p>This version owns no mutation logic at all. Both card taps and
+ * delete-button taps are delegated to a single
+ * {@link InventoryActionListener}, which the Activity implements by
+ * routing the action through the ViewModel. The list itself is
+ * replaced wholesale via {@link #submitList(List)} whenever LiveData
+ * emits — there is now exactly one source of truth.</p>
+ */
 public class InventoryAdapter extends RecyclerView.Adapter<InventoryAdapter.ViewHolder> {
 
-    private final List<InventoryItem> items;
-    private final OnItemClickListener listener;
-
-    // Interface for handling card tap (quantity adjustment)
-    public interface OnItemClickListener {
-        void onItemClick(int position);
+    /** Delegate for user actions on a card. The Activity implements this. */
+    public interface InventoryActionListener {
+        void onItemClick(InventoryItem item);
+        void onItemDelete(InventoryItem item);
     }
 
-    // Constructor - now takes click listener for card tap
-    public InventoryAdapter(List<InventoryItem> items, OnItemClickListener listener) {
-        this.items = items;
+    private final List<InventoryItem> items = new ArrayList<>();
+    private final InventoryActionListener listener;
+
+    public InventoryAdapter(InventoryActionListener listener) {
         this.listener = listener;
+    }
+
+    /**
+     * Replace the adapter's data with a new list. Called from the
+     * Activity's LiveData observer.
+     */
+    public void submitList(List<InventoryItem> newItems) {
+        items.clear();
+        if (newItems != null) {
+            items.addAll(newItems);
+        }
+        notifyDataSetChanged();
     }
 
     @NonNull
@@ -41,9 +71,11 @@ public class InventoryAdapter extends RecyclerView.Adapter<InventoryAdapter.View
 
         holder.tvName.setText(item.getName());
         holder.tvDescription.setText(item.getDescription());
-        holder.tvQuantity.setText("Quantity: " + item.getQuantity());
+        holder.tvQuantity.setText(
+                holder.itemView.getContext().getString(R.string.quantity_label, item.getQuantity())
+        );
 
-        // Highlight zero stock in red
+        // Highlight zero stock in red, restore default otherwise.
         if (item.getQuantity() == 0) {
             holder.tvQuantity.setTextColor(
                     holder.itemView.getContext().getResources().getColor(android.R.color.holo_red_dark)
@@ -54,19 +86,8 @@ public class InventoryAdapter extends RecyclerView.Adapter<InventoryAdapter.View
             );
         }
 
-        // Card tap → open quantity adjustment
-        holder.itemView.setOnClickListener(v -> listener.onItemClick(position));
-
-        // Delete button
-        holder.btnDelete.setOnClickListener(v -> {
-            // We'll handle delete in InventoryActivity (passed via constructor)
-            // But we still need to remove from list for immediate UI feedback
-            int currentPosition = holder.getAdapterPosition();
-            if (currentPosition != RecyclerView.NO_POSITION) {
-                items.remove(currentPosition);
-                notifyItemRemoved(currentPosition);
-            }
-        });
+        holder.itemView.setOnClickListener(v -> listener.onItemClick(item));
+        holder.btnDelete.setOnClickListener(v -> listener.onItemDelete(item));
     }
 
     @Override
@@ -74,12 +95,11 @@ public class InventoryAdapter extends RecyclerView.Adapter<InventoryAdapter.View
         return items.size();
     }
 
-    // ViewHolder class
     static class ViewHolder extends RecyclerView.ViewHolder {
-        TextView tvName;
-        TextView tvDescription;
-        TextView tvQuantity;
-        Button btnDelete;
+        final TextView tvName;
+        final TextView tvDescription;
+        final TextView tvQuantity;
+        final MaterialButton btnDelete;
 
         ViewHolder(View itemView) {
             super(itemView);
