@@ -13,12 +13,25 @@ import java.util.List;
  * Activities and Fragments) depends only on this interface, never on
  * a concrete implementation. This is the boundary that lets the
  * Module Five enhancement swap the Room-backed implementation for a
- * Firestore-backed one without touching the UI.</p>
+ * server-mediated one without touching the UI.</p>
  *
  * <p>Read paths return {@link LiveData} so the UI can observe changes
  * lifecycle-safely. Write paths are exposed as plain methods that the
  * ViewModel must invoke from a background thread (in this enhancement,
  * a single-thread {@code Executor} owned by the implementation).</p>
+ *
+ * <h2>What changed in Module Five</h2>
+ *
+ * <p>The contract itself is unchanged. The implementation that
+ * {@link com.example.inventoryapp.InventoryApplication} now wires in
+ * is {@link RemoteInventoryRepository}, which routes every mutation
+ * through {@link com.example.inventoryapp.server.InventoryServer} so
+ * authentication, role-based access control, and audit logging are
+ * enforced on the server side. Reads still come from the local
+ * {@link com.example.inventoryapp.data.InventoryDao}'s LiveData,
+ * which acts as the offline-first read cache. The previous
+ * {@link RoomInventoryRepository} is preserved in the source tree as
+ * a comparison point.</p>
  */
 public interface InventoryRepository {
 

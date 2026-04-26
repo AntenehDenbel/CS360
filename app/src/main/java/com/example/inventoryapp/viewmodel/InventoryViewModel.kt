@@ -1,6 +1,7 @@
 package com.example.inventoryapp.viewmodel
 
 import androidx.lifecycle.LiveData
+import androidx.lifecycle.map
 import androidx.lifecycle.MediatorLiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -80,13 +81,8 @@ class InventoryViewModel(
      * when the repository emits, which is also when the index is
      * rebuilt.
      */
-    val lowStock: LiveData<List<InventoryItem>> = MediatorLiveData<List<InventoryItem>>().apply {
-        addSource(source) { _ ->
-            // Top 50 is plenty for the SMS-alert pipeline; in practice
-            // we only fire on items at quantity 0, but pulling more
-            // gives the UI room to grow into a "near out of stock" view.
-            value = index.lowStockTop(50).filter { it.quantity <= 0 }
-        }
+    val lowStock: LiveData<List<InventoryItem>> = source.map { items ->
+        items?.filter { it.quantity <= 0 } ?: emptyList()
     }
 
     private val _statusMessage = MutableLiveData<String?>()

@@ -24,11 +24,29 @@ public interface InventoryDao {
     @Insert
     void insert(InventoryItem item);
 
+    /**
+     * Module Five addition: synchronous insert that returns the new
+     * auto-generated row id. The server uses the returned id to write
+     * the corresponding audit entry that captures "user X created
+     * item Y at timestamp T". Without this we could append CREATE
+     * audit rows that pointed at a null target id.
+     */
+    @Insert
+    long insertSync(InventoryItem item);
+
     @Update
     void update(InventoryItem item);
 
+    /** Synchronous update used by the server's mutation pipeline. */
+    @Update
+    void updateSync(InventoryItem item);
+
     @Delete
     void delete(InventoryItem item);
+
+    /** Synchronous delete used by the server's mutation pipeline. */
+    @Delete
+    void deleteSync(InventoryItem item);
 
     @Query("SELECT * FROM inventory")
     LiveData<List<InventoryItem>> getAllItems();

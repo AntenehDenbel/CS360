@@ -22,6 +22,20 @@ import java.util.concurrent.Executors;
  * against the same SQLite database file, which avoids interleaved
  * partial writes and gives a deterministic ordering for the
  * audit-log feature scheduled in Module Five.</p>
+ *
+ * <h2>Status as of Milestone Five</h2>
+ *
+ * <p>This class is no longer wired into {@link com.example.inventoryapp.InventoryApplication}.
+ * It has been replaced by
+ * {@link com.example.inventoryapp.repository.RemoteInventoryRepository},
+ * which routes every mutation through
+ * {@link com.example.inventoryapp.server.InventoryServer} so that
+ * authentication, role-based access control, and audit logging are
+ * enforced server-side. The class is preserved in the source tree as
+ * a direct point of comparison for the Milestone Five narrative —
+ * before, mutations went straight from the repository to the DAO
+ * with no security gate; after, every mutation passes through the
+ * server's {@code requireRole} check before reaching the DAO.</p>
  */
 public class RoomInventoryRepository implements InventoryRepository {
 

@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -56,10 +57,12 @@ dependencies {
     implementation libs.androidx.constraintlayout.v214
     implementation libs.androidx.recyclerview.v132
 
-    // Room
-    def room_version = "2.6.1"
-    implementation "androidx.room:room-runtime:$room_version"
-    annotationProcessor "androidx.room:room-compiler:$room_version"
+    // Room — using KSP (not annotationProcessor) so the compiler can
+    // see annotations on Kotlin entity classes (User, AuditEntry) added
+    // in the Module Five enhancement. The Java DAOs continue to compile
+    // unchanged; KSP processes both Kotlin and Java sources.
+    implementation libs.androidx.room.runtime
+    ksp libs.androidx.room.compiler
 
     // LiveData & ViewModel
     implementation libs.androidx.lifecycle.livedata.ktx
