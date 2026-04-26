@@ -1,10 +1,12 @@
 package com.example.inventoryapp.viewmodel
 
 import androidx.lifecycle.LiveData
+import androidx.lifecycle.MediatorLiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.example.inventoryapp.data.InventoryItem
+import com.example.inventoryapp.index.ItemIndex
 import com.example.inventoryapp.repository.InventoryRepository
 
 /**
@@ -12,28 +14,101 @@ import com.example.inventoryapp.repository.InventoryRepository
  *
  * Owns the screen's UI state and routes user actions to the
  * [InventoryRepository]. The Activity does not touch the database
- * directly anymore — it only observes [items], [lowStock], and
- * [statusMessage], and forwards user actions like [addItem] and
+ * directly anymore — it only observes [visibleItems], [lowStock],
+ * and [statusMessage], and forwards user actions like [addItem] and
  * [deleteItem] to this class.
+ *
+ * ## Module Four enhancement: indexed reads
+ *
+ * In Milestone Two this ViewModel exposed `items` directly from the
+ * repository's LiveData. Every query (find one by id, filter by
+ * name, list low-stock items) was a linear scan over that list.
+ *
+ * In Milestone Three, an [ItemIndex] sits between the repository
+ * and the UI. The index is rebuilt whenever the repository emits a
+ * new snapshot, and it answers three questions much faster than the
+ * naive scan:
+ *
+ *   - search by name prefix (Trie):              O(k + m)
+ *   - find by id (HashMap):                       O(1)
+ *   - top-N low-stock items (MinHeap):            O(n log n) on read
+ *
+ * The UI observes [visibleItems], which is a [MediatorLiveData]
+ * that combines the latest snapshot with the latest [searchQuery]
+ * and applies the trie filter when the query is non-empty.
  *
  * Survives configuration changes (e.g. screen rotation) because the
  * Activity instantiates it via [ViewModelProvider], not via a
- * constructor call. That is the second-largest win of the MVVM
- * refactor after the testability one: the original artifact lost
- * any in-flight state on rotation.
+ * constructor call.
  */
 class InventoryViewModel(
     private val repo: InventoryRepository
 ) : ViewModel() {
 
-    /** All items, observed by the RecyclerView. */
-    val items: LiveData<List<InventoryItem>> = repo.observeAll()
+    /** The fully-indexed view of every item currently in the repository. */
+    private val index = ItemIndex()
 
-    /** Items at zero stock, observed by the SMS-alert pipeline. */
-    val lowStock: LiveData<List<InventoryItem>> = repo.observeLowStock()
+    /**
+     * Source of truth from the repository. The MediatorLiveData
+     * subscribes to this and rebuilds [index] every time it fires.
+     */
+    private val source: LiveData<List<InventoryItem>> = repo.observeAll()
+
+    /** Current search box text. Empty string means "no filter". */
+    private val _searchQuery = MutableLiveData<String>("")
+    val searchQuery: LiveData<String> = _searchQuery
+
+    /**
+     * What the RecyclerView actually displays. This is the original
+     * full list when [searchQuery] is empty, or the trie-filtered
+     * subset when the user has typed something. Recomputes whenever
+     * either input changes.
+     */
+    val visibleItems: LiveData<List<InventoryItem>> = MediatorLiveData<List<InventoryItem>>().apply {
+        addSource(source) { items ->
+            // Repository emitted a new snapshot — rebuild the index, then re-apply the filter.
+            index.rebuildFrom(items)
+            value = applyCurrentFilter(items)
+        }
+        addSource(_searchQuery) { _ ->
+            value = applyCurrentFilter(source.value)
+        }
+    }
+
+    /**
+     * The N lowest-stock items, derived from the heap. Recomputed
+     * when the repository emits, which is also when the index is
+     * rebuilt.
+     */
+    val lowStock: LiveData<List<InventoryItem>> = MediatorLiveData<List<InventoryItem>>().apply {
+        addSource(source) { _ ->
+            // Top 50 is plenty for the SMS-alert pipeline; in practice
+            // we only fire on items at quantity 0, but pulling more
+            // gives the UI room to grow into a "near out of stock" view.
+            value = index.lowStockTop(50).filter { it.quantity <= 0 }
+        }
+    }
 
     private val _statusMessage = MutableLiveData<String?>()
     val statusMessage: LiveData<String?> = _statusMessage
+
+    private fun applyCurrentFilter(items: List<InventoryItem>?): List<InventoryItem> {
+        val query = _searchQuery.value.orEmpty()
+        if (query.isBlank()) return items ?: emptyList()
+        return index.search(query)
+    }
+
+    /** Called by the Activity's SearchView OnQueryTextListener. */
+    fun setSearchQuery(query: String?) {
+        _searchQuery.value = query.orEmpty()
+    }
+
+    /**
+     * Direct O(1) lookup by Room primary key. Used by deep-link or
+     * notification-tap flows that know an item id but do not have
+     * a reference to the item itself.
+     */
+    fun findById(id: Int): InventoryItem? = index.findById(id)
 
     /** Add a new item from the bottom-sheet form. */
     fun addItem(name: String, description: String, quantity: Int) {

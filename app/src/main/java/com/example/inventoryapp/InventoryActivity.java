@@ -14,6 +14,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SearchView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.lifecycle.ViewModelProvider;
@@ -34,12 +35,16 @@ import com.google.android.material.textfield.TextInputEditText;
  * the database handle, raw {@code Thread} creation, the SMS-permission
  * lifecycle, dialog inflation, and UI binding all at once.</p>
  *
- * <p>In the enhanced version, this Activity is responsible for three
- * things only: (1) inflating views and dialogs, (2) routing user
- * input to {@link InventoryViewModel}, and (3) handling Android-only
- * concerns the ViewModel cannot legally touch (runtime permissions,
- * Intents to system Settings). All persistence and threading have
- * moved to the repository.</p>
+ * <p>In Milestone Two it became thin: it inflates views and dialogs,
+ * routes user input to {@link InventoryViewModel}, and handles
+ * Android-only concerns (permissions, system-settings Intents).</p>
+ *
+ * <p><b>Module Four addition:</b> the toolbar now hosts a
+ * {@link SearchView}. Every keystroke is forwarded into the
+ * ViewModel, which in turn delegates to the {@code ItemIndex}'s
+ * Trie. The grid observes {@code visibleItems} (rather than the raw
+ * full list), so filtering is automatic and the Activity does not
+ * have to know how the filter is implemented.</p>
  */
 public class InventoryActivity extends AppCompatActivity
         implements InventoryAdapter.InventoryActionListener {
@@ -68,9 +73,10 @@ public class InventoryActivity extends AppCompatActivity
                 new InventoryViewModel.Factory(app.getInventoryRepository())
         ).get(InventoryViewModel.class);
 
-        // The single source of truth: when the database changes, this fires,
-        // the adapter re-renders, and we never mutate the list ourselves.
-        viewModel.getItems().observe(this, items -> adapter.submitList(items));
+        // The grid observes the *filtered* list so the Trie-backed search
+        // works automatically. When the search box is empty, this is just
+        // the full list.
+        viewModel.getVisibleItems().observe(this, items -> adapter.submitList(items));
 
         // Low-stock SMS pipeline. Permission and OS-level concerns stay here;
         // the ViewModel only tells us *which* items are at zero stock.
@@ -97,6 +103,46 @@ public class InventoryActivity extends AppCompatActivity
         });
 
         fabAdd.setOnClickListener(v -> showAddItemDialog());
+    }
+
+    // --- Toolbar / SearchView wiring ----------------------------------
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        getMenuInflater().inflate(R.menu.menu_inventory, menu);
+
+        // Module Four: hook up the SearchView.
+        MenuItem searchItem = menu.findItem(R.id.action_search);
+        if (searchItem != null) {
+            SearchView searchView = (SearchView) searchItem.getActionView();
+            if (searchView != null) {
+                searchView.setQueryHint(getString(R.string.search_hint));
+                searchView.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+                    @Override
+                    public boolean onQueryTextSubmit(String query) {
+                        viewModel.setSearchQuery(query);
+                        return true;
+                    }
+                    @Override
+                    public boolean onQueryTextChange(String newText) {
+                        // Type-ahead: every keystroke updates the filter.
+                        // The Trie inside ItemIndex makes this O(k + m)
+                        // instead of O(n) per keystroke.
+                        viewModel.setSearchQuery(newText);
+                        return true;
+                    }
+                });
+                // When the user collapses the SearchView, clear the filter.
+                searchItem.setOnActionExpandListener(new MenuItem.OnActionExpandListener() {
+                    @Override public boolean onMenuItemActionExpand(@NonNull MenuItem item) { return true; }
+                    @Override public boolean onMenuItemActionCollapse(@NonNull MenuItem item) {
+                        viewModel.setSearchQuery("");
+                        return true;
+                    }
+                });
+            }
+        }
+        return true;
     }
 
     // --- InventoryAdapter.InventoryActionListener ----------------------
@@ -182,13 +228,7 @@ public class InventoryActivity extends AppCompatActivity
         }
     }
 
-    // --- Toolbar / SMS permission --------------------------------------
-
-    @Override
-    public boolean onCreateOptionsMenu(Menu menu) {
-        getMenuInflater().inflate(R.menu.menu_inventory, menu);
-        return true;
-    }
+    // --- SMS permission --------------------------------------------------
 
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {

@@ -11,6 +11,8 @@
     <string name="title_inventory">Warehouse Inventory</string>
     <string name="fab_add_content_desc">Add new inventory item</string>
     <string name="menu_notifications">Enable SMS Alerts</string>
+    <string name="menu_search">Search inventory</string>
+    <string name="search_hint">Search by name…</string>
 
     <!-- Item Card -->
     <string name="quantity_label">Quantity: %d</string>

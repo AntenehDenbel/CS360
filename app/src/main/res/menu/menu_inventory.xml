@@ -2,9 +2,25 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <!--
+        Module Four enhancement: search action item.
+
+        actionViewClass="androidx.appcompat.widget.SearchView" attaches a
+        SearchView directly to the toolbar. The Activity binds an
+        OnQueryTextListener to it that forwards every keystroke into
+        InventoryViewModel.setSearchQuery(), which in turn drives the
+        Trie-backed filter on the visibleItems LiveData.
+    -->
+    <item
+        android:id="@+id/action_search"
+        android:icon="@android:drawable/ic_menu_search"
+        android:title="@string/menu_search"
+        app:actionViewClass="androidx.appcompat.widget.SearchView"
+        app:showAsAction="ifRoom|collapseActionView" />
+
     <item
         android:id="@+id/action_sms_toggle"
-        android:title="SMS Alerts"
+        android:title="@string/menu_notifications"
         android:icon="@android:drawable/ic_dialog_alert"
         app:showAsAction="always" />
 </menu>
